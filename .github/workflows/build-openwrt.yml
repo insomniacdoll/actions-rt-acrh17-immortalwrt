@@ -1,0 +1,178 @@
+# Based on P3TERX/Actions-OpenWrt, MIT license (see LICENSE).
+name: Build ImmortalWrt for RT-ACRH17
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+  schedule:
+    # Monday 00:00 UTC / 08:00 Asia/Shanghai, 48 h from both Saturday and Wednesday.
+    - cron: '0 0 * * 1'
+
+concurrency:
+  group: rt-acrh17-immortalwrt
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REPO_URL: https://github.com/immortalwrt/immortalwrt
+  REPO_BRANCH: master
+  TZ: Asia/Shanghai
+  FIRMWARE_ARTIFACT: ImmortalWrt_firmware_RT-ACRH17_${{ github.run_id }}
+  IPKS_ARTIFACT: ImmortalWrt_ipks_RT-ACRH17_${{ github.run_id }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Enable environment preservation for the disk optimizer
+        run: |
+          if [[ -x /usr/bin/sudo.ws ]]; then
+            sudo update-alternatives --set sudo /usr/bin/sudo.ws
+          fi
+          test "$(sudo --non-interactive --preserve-env printenv RUNNER_OS)" = "$RUNNER_OS"
+
+      - name: Free disk space
+        uses: hugoalh/disk-space-optimizer-ghaction@v0.8.1
+        with:
+          operate_sudo: 'True'
+          general_include: '.+'
+          general_exclude: |-
+            ^GCC$
+            ^G\+\+$
+            Clang
+            LLVM
+          docker_include: '.+'
+          docker_prune: 'True'
+          docker_clean: 'True'
+          apt_prune: 'True'
+          apt_clean: 'True'
+          homebrew_prune: 'True'
+          homebrew_clean: 'True'
+          npm_prune: 'True'
+          npm_clean: 'True'
+          os_swap: 'False'
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -qq install \
+            7zip ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang-22 llvm-22 cmake cpio curl device-tree-compiler fastjar flex \
+            gawk gettext gcc-multilib g++-multilib genisoimage git gperf help2man intltool \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev ninja-build patch pkgconf python3 python3-pyelftools python3-setuptools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip wget xmlto xxd zlib1g-dev zstd
+          sudo apt-get clean
+          /usr/lib/llvm-22/bin/llc --version | grep -E '^[[:space:]]*bpfel[[:space:]]'
+          df -h .
+
+      - name: Test firmware file selection
+        run: python3 -B -m unittest discover -s tests
+
+      - name: Fetch ImmortalWrt and install feeds
+        run: |
+          git clone --depth=1 --branch "$REPO_BRANCH" "$REPO_URL" openwrt
+          cp feeds.conf.default openwrt/feeds.conf.default
+          cd openwrt
+          ./scripts/feeds update -a
+          bash "$GITHUB_WORKSPACE/scripts/install-feeds.sh" "$GITHUB_WORKSPACE/.config"
+          bash "$GITHUB_WORKSPACE/diy-part2.sh"
+
+      - name: Resolve and verify the RT-ACRH17 profile
+        working-directory: openwrt
+        run: |
+          cp "$GITHUB_WORKSPACE/.config" .config
+          make defconfig RECURSIVE_DEP_IS_ERROR=1
+          bash "$GITHUB_WORKSPACE/scripts/check-profile.sh" config .config
+
+      - name: Download sources
+        working-directory: openwrt
+        run: make download -j8
+
+      - name: Compile firmware and IPKs
+        working-directory: openwrt
+        run: make -j"$(nproc)" || make -j1 V=s
+
+      - name: Verify images and signed IPK repositories
+        working-directory: openwrt
+        run: bash "$GITHUB_WORKSPACE/prepare-release.sh"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.FIRMWARE_ARTIFACT }}
+          path: openwrt/firmware/
+          if-no-files-found: error
+
+      - name: Upload matching IPKs
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.IPKS_ARTIFACT }}
+          path: openwrt/ipks.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Report disk usage
+        if: always()
+        run: df -h .
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download firmware
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.FIRMWARE_ARTIFACT }}
+          path: release
+
+      - name: Download matching IPKs
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.IPKS_ARTIFACT }}
+          path: release
+
+      - name: Publish firmware and IPKs together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release
+          test -s ipks.tar.gz
+          test -s config.full
+          # Only publish files listed by the build, even if other files are present.
+          assets=(./release.sha256)
+          while read -r _ file; do
+            [[ "$file" != */* && -f "$file" ]] || exit 1
+            assets+=("./$file")
+          done < release.sha256
+          sha256sum --strict -c release.sha256
+          tag="rt-acrh17-$(date +%Y%m%d-%H%M)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" \
+            --title "ImmortalWrt for ASUS RT-ACRH17 · $(date +%F)" \
+            --notes 'RT-ACRH17 uses the asus_rt-ac42u profile. Use the image ending in -sysupgrade.bin for a compatible OpenWrt installation. Install optional apps from ipks.tar.gz in this same release. See README.md for instructions.'
+
+      - name: Keep the three latest RT-ACRH17 builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --exclude-drafts --limit 100 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | test("^rt-acrh17-[0-9]{8}-[0-9]{4}-[0-9]+-[0-9]+$"))] | sort_by(.publishedAt) | reverse | .[3:][].tagName' |
+          while IFS= read -r tag; do
+            gh release delete "$tag" --cleanup-tag --yes
+          done
