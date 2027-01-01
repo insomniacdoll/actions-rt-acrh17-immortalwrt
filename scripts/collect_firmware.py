@@ -7,6 +7,8 @@ import shutil
 import sys
 
 DEVICE = "asus_rt-ac42u"
+# The device IMAGE_SIZE applies to the final sysupgrade file, including metadata.
+SYSUPGRADE_MAX_BYTES = 20_439_364
 UPGRADE = re.compile(rf"(?P<base>.+)-{DEVICE}(?:-[\w.+-]+)?-sysupgrade\.bin")
 IMAGE_SUFFIXES = {".bin", ".itb", ".ubi", ".img", ".fit", ".uImage"}
 BUILD_INFO = {"config.buildinfo", "feeds.buildinfo", "version.buildinfo"}
@@ -51,8 +53,10 @@ def select_files(target, config):
             metadata.add("profiles.json")
 
     for image in selected:
-        if not 0 < image.stat().st_size < 32 * 1024 * 1024:
-            raise ValueError(f"{image.name} must be nonempty and below 32 MiB")
+        limit = SYSUPGRADE_MAX_BYTES if image.name == upgrade[0] else 32 * 1024 * 1024 - 1
+        size = image.stat().st_size
+        if not 0 < size <= limit:
+            raise ValueError(f"{image.name} is {size} bytes, expected 1 to {limit} bytes")
 
     # The manifest may be shared by a target. Never use it to mask a stale
     # device manifest, a different build prefix, or a mixed-device output.

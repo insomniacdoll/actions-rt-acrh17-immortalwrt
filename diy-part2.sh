@@ -19,10 +19,10 @@ grep -Fq 'lan) ipad=${ipaddr:-"192.168.88.1"}' "$config_generate" || {
     exit 1
 }
 
-# Add only opkg dependencies. LUCI_DEPENDS would also add Kconfig selects
-# for the sing-box providers, creating a cycle with the core choice.
+# APK requires version constraints for EXTRA_DEPENDS. Keeping these runtime-only
+# avoids a Kconfig cycle between the sing-box providers and the core choice.
 passwall_makefile=package/feeds/passwall2/luci-app-passwall2/Makefile
-runtime_deps='LUCI_EXTRA_DEPENDS := $(if $(LUCI_EXTRA_DEPENDS),$(LUCI_EXTRA_DEPENDS)$(comma) )xray-core, sing-box'
+runtime_deps='LUCI_EXTRA_DEPENDS := $(if $(LUCI_EXTRA_DEPENDS),$(LUCI_EXTRA_DEPENDS)$(comma) )xray-core (>=0), sing-box (>=0)'
 if ! grep -Fxq "$runtime_deps" "$passwall_makefile"; then
     sed -i "/^include .*luci\\.mk$/i $runtime_deps" "$passwall_makefile"
     grep -Fxq "$runtime_deps" "$passwall_makefile" || {

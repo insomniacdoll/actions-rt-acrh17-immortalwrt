@@ -20,7 +20,7 @@ env:
   REPO_BRANCH: master
   TZ: Asia/Shanghai
   FIRMWARE_ARTIFACT: ImmortalWrt_firmware_RT-ACRH17_${{ github.run_id }}
-  IPKS_ARTIFACT: ImmortalWrt_ipks_RT-ACRH17_${{ github.run_id }}
+  APKS_ARTIFACT: ImmortalWrt_apks_RT-ACRH17_${{ github.run_id }}
 
 defaults:
   run:
@@ -78,7 +78,7 @@ jobs:
           /usr/lib/llvm-22/bin/llc --version | grep -E '^[[:space:]]*bpfel[[:space:]]'
           df -h .
 
-      - name: Test firmware file selection
+      - name: Test firmware limits and APK checks
         run: python3 -B -m unittest discover -s tests
 
       - name: Fetch ImmortalWrt and install feeds
@@ -101,11 +101,11 @@ jobs:
         working-directory: openwrt
         run: make download -j8
 
-      - name: Compile firmware and IPKs
+      - name: Compile firmware and APKs
         working-directory: openwrt
         run: make -j"$(nproc)" || make -j1 V=s
 
-      - name: Verify images and signed IPK repositories
+      - name: Verify firmware, APK signatures and offline PassWall2 installation
         working-directory: openwrt
         run: bash "$GITHUB_WORKSPACE/prepare-release.sh"
 
@@ -116,11 +116,11 @@ jobs:
           path: openwrt/firmware/
           if-no-files-found: error
 
-      - name: Upload matching IPKs
+      - name: Upload matching APKs
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ env.IPKS_ARTIFACT }}
-          path: openwrt/ipks.tar.gz
+          name: ${{ env.APKS_ARTIFACT }}
+          path: openwrt/apks.tar.gz
           compression-level: 0
           if-no-files-found: error
 
@@ -140,20 +140,21 @@ jobs:
           name: ${{ env.FIRMWARE_ARTIFACT }}
           path: release
 
-      - name: Download matching IPKs
+      - name: Download matching APKs
         uses: actions/download-artifact@v7
         with:
-          name: ${{ env.IPKS_ARTIFACT }}
+          name: ${{ env.APKS_ARTIFACT }}
           path: release
 
-      - name: Publish firmware and IPKs together
+      - name: Publish firmware and APKs together
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd release
-          test -s ipks.tar.gz
+          test -s apks.tar.gz
           test -s config.full
+          grep -Eq '^[0-9a-f]{64}  apks\.tar\.gz$' release.sha256
           # Only publish files listed by the build, even if other files are present.
           assets=(./release.sha256)
           while read -r _ file; do
@@ -164,7 +165,7 @@ jobs:
           tag="rt-acrh17-$(date +%Y%m%d-%H%M)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" \
             --title "ImmortalWrt for ASUS RT-ACRH17 · $(date +%F)" \
-            --notes 'RT-ACRH17 uses the asus_rt-ac42u profile. Use the image ending in -sysupgrade.bin for a compatible OpenWrt installation. Install optional apps from ipks.tar.gz in this same release. See README.md for instructions.'
+            --notes 'RT-ACRH17 uses the asus_rt-ac42u profile. Use the image ending in -sysupgrade.bin for a compatible OpenWrt installation. Use the signed APK repositories in apks.tar.gz from this same release. The archive includes repositories.txt and matching kernel modules. PassWall2 installs Xray and sing-box as dependencies. See README.md for instructions.'
 
       - name: Keep the three latest RT-ACRH17 builds
         env:

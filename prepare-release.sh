@@ -13,10 +13,9 @@ fi
 
 # The collector stages exactly one matching manifest.
 bash "$scripts/check-profile.sh" manifest firmware/*.manifest
-python3 "$scripts/verify-ipks.py" "bin/$target"
-tar -czhf ipks.tar.gz -C bin packages "$target/packages"
+python3 "$scripts/verify_apks.py" "bin/$target"
 cp .config firmware/config.full
 # Both artifacts are downloaded to the same directory before publishing.
 (cd firmware && sha256sum -- *) > release.sha256
-sha256sum ipks.tar.gz >> release.sha256
+sha256sum apks.tar.gz >> release.sha256
 mv release.sha256 firmware/

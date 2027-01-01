@@ -111,3 +111,19 @@ class FirmwareTests(unittest.TestCase):
                 image.truncate(size)
             with self.subTest(size=size), self.assertRaises(ValueError):
                 self.selected()
+
+    def test_sysupgrade_size_including_metadata(self):
+        for size in (0, 20_439_363, 20_439_364, 20_439_365):
+            with self.subTest(size=size):
+                with (self.target / UPGRADE).open("wb") as image:
+                    image.truncate(size)
+                if 0 < size <= 20_439_364:
+                    self.assertIn(UPGRADE, self.selected())
+                else:
+                    with self.assertRaises(ValueError):
+                        self.selected()
+
+    def test_device_limit_only_applies_to_sysupgrade(self):
+        with (self.target / INITRAMFS).open("wb") as image:
+            image.truncate(20_439_365)
+        self.assertIn(INITRAMFS, self.selected())
